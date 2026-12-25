@@ -1,30 +1,22 @@
-.PHONY: all 
+.PHONY: all minimap2-build tgspaf install condainstall clean
 
-CC ?='gcc'
-CXX ?='g++'
-PREFIX ?='/usr/local/TGS-GapCloser'
+PREFIX ?= /usr/local/TGS-GapCloser
 
-all: minimap2 minimap2/libminimap2.a
-	cd main_src_ont && make CC=${CC} CXX=${CXX}
+all: minimap2-build
+	$(MAKE) -C main_src_ont CC="$(CC)" CXX="$(CXX)"
 
-minimap2:
-	echo "error: please download/link minimap2 into this folder "
-	exit 1
+minimap2-build:
+	@test -f minimap2/Makefile || { echo 'Run git submodule update --init minimap2 first' >&2; exit 1; }
+	$(MAKE) -C minimap2 CC="$(CC)"
 
-minimap2/minimap2:
-	cd minimap2 && make
+tgspaf:
+	$(MAKE) -C main_src_ont tgspaf CXX="$(CXX)"
 
-minimap2/libminimap2.a:
-	cd minimap2 && make
-
-condainstall: all
-	echo  "Installed into ${PREFIX}"
-	mkdir -p  ${PREFIX}/bin
-	cp tgsgapcloser ${PREFIX}/bin
-	chmod a+x ${PREFIX}/bin/tgsgapcloser
-	cp -r tgsgapcloserbin ${PREFIX}/bin
-	chmod a+x ${PREFIX}/bin/tgsgapcloserbin/*
+install condainstall: all
+	install -d "$(DESTDIR)$(PREFIX)/bin/refactor" "$(DESTDIR)$(PREFIX)/bin/tgsgapcloserbin"
+	install -m 755 tgsgapcloser2 tgsgapcloser2-legacy minimap2/minimap2 "$(DESTDIR)$(PREFIX)/bin/"
+	install -m 644 refactor/*.py "$(DESTDIR)$(PREFIX)/bin/refactor/"
+	install -m 755 tgsgapcloserbin/tgsgapcloser tgsgapcloserbin/tgsgapcandidate tgsgapcloserbin/tgsseqsplit tgsgapcloserbin/tgsseqgen tgsgapcloserbin/tgspaf "$(DESTDIR)$(PREFIX)/bin/tgsgapcloserbin/"
 
 clean:
-	cd main_src_ont && make clean
-	rm -rf bin
+	$(MAKE) -C main_src_ont clean

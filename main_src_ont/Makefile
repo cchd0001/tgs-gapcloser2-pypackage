@@ -1,98 +1,64 @@
-.PHONY: all clean bin 
+.PHONY: all clean bin tgsgapcloser tgsgapcandidate tgsseqsplit tgsseqgen tgspaf
 
-CC 		   ?=	gcc
-CXX 	   ?=	g++
+CXX ?= g++
+CPPFLAGS += -I../
+CXXFLAGS += -std=c++11 -no-pie
 
-CXXFLAGS   +=	-std=c++11 -no-pie\
-				-I../\
+bin_dir = ../tgsgapcloserbin
+jobs = tgsgapcloser tgsgapcandidate tgsseqsplit tgsseqgen tgspaf
+programs = $(addprefix $(bin_dir)/,$(jobs))
 
+paf_o = ../biocommon/paf/PAF.o \
+        ../biocommon/align_common/align_result.o \
+        ../common/string/stringtools.o
 
-LD_FLAGS   +=    -L../minimap2\
-				-lz\
-				-lminimap2\
-				-lpthread\
+source_o = ../common/files/file_reader.o \
+           ../biocommon/sam_bam/sam_parser.o \
+           ../biocommon/pair/pair_sam_parser.o \
+           ../biocommon/fasta/fasta.o \
+           ../biocommon/fastq/fastq.o \
+           ../biocommon/seq/seq.o \
+           $(paf_o) \
+           ../common/files/file_writer.o \
+           ../common/files/gzstream.o \
+           ../common/log/log.o \
+           ../common/log/logfilter.o \
+           ../common/time/timetools.o \
+           ../appcommon/contigPairInfo.o \
+           ../appcommon/ScaffInfo.o \
+           ../appcommon/ONT2Gap.o \
+           ../common/args/argsparser.o
 
+loader_o = ../appcommon/LoadPAF.o
+objects = $(source_o) $(loader_o) $(addsuffix .o,$(jobs))
 
-DEUBG_CXX  =	${CXXFLAGS} -g
-RELEASE_CXX=	${CXXFLAGS}
+all: $(programs)
+bin: all
 
-source_cpp =	../common/files/file_reader.cpp \
-		   		../biocommon/sam_bam/sam_parser.cpp\
-		   		../biocommon/pair/pair_sam_parser.cpp\
-				../biocommon/fasta/fasta.cpp\
-				../biocommon/fastq/fastq.cpp\
-				../biocommon/seq/seq.cpp\
-				../biocommon/paf/PAF.cpp\
-                ../biocommon/align_common/align_result.cpp\
-		   		../common/files/file_writer.cpp \
-		   		../common/files/gzstream.cpp \
-				../common/log/log.cpp\
-				../common/log/logfilter.cpp\
-				../common/time/timetools.cpp\
-				../common/string/stringtools.cpp\
-                ../appcommon/contigPairInfo.cpp\
-                ../appcommon/ScaffInfo.cpp\
-                ../appcommon/ONT2Gap.cpp\
-				../common/args/argsparser.cpp\
+$(jobs): %: $(bin_dir)/%
 
+$(bin_dir):
+	mkdir -p $@
 
-source_o		= ${source_cpp:%.cpp=%.o}
+%.o: %.cpp
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -g -MMD -MP -c $< -o $@
 
-.cpp.o:
-	${CXX} ${DEUBG_CXX} -c $< -o $@
+$(bin_dir)/tgsgapcloser: tgsgapcloser.o $(loader_o) $(source_o) ../minimap2/libminimap2.a | $(bin_dir)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ -lz -lpthread -lm $(LDLIBS) -o $@
 
-jobs = tgsgapcloser tgsgapcandidate tgsseqsplit tgsseqgen
+$(bin_dir)/tgsgapcandidate: tgsgapcandidate.o $(loader_o) $(source_o) | $(bin_dir)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ -lz -lpthread $(LDLIBS) -o $@
 
-scripts=
+$(bin_dir)/tgsseqsplit: tgsseqsplit.o $(source_o) | $(bin_dir)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ -lz -lpthread $(LDLIBS) -o $@
 
-all :  ${jobs} ${scripts}
+$(bin_dir)/tgsseqgen: tgsseqgen.o $(source_o) | $(bin_dir)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ -lz -lpthread $(LDLIBS) -o $@
 
-
-
-
-
-
-tgsgapcloser_cpp = tgsgapcloser.cpp
-tgsgapcloser_o = tgsgapcloser.o
-tgsgapcloser : clean ${tgsgapcloser_o} ${source_o} ../tgsgapcloserbin
-	${CXX} ${tgsgapcloser_o} ${source_o} ${LD_FLAGS} ${DEUBG_CXX} -o tgsgapcloser
-	mv $@ ../tgsgapcloserbin/
-
-
-
-
-tgsgapcandidate_cpp = tgsgapcandidate.cpp
-tgsgapcandidate_o = tgsgapcandidate.o
-tgsgapcandidate : clean ${tgsgapcandidate_o} ${source_o} ../tgsgapcloserbin
-	${CXX} ${tgsgapcandidate_o} ${source_o} ${LD_FLAGS} ${DEUBG_CXX} -o tgsgapcandidate
-	mv $@ ../tgsgapcloserbin/
-
-
-
-
-tgsseqsplit_cpp = tgsseqsplit.cpp
-tgsseqsplit_o = tgsseqsplit.o
-tgsseqsplit : clean ${tgsseqsplit_o} ${source_o} ../tgsgapcloserbin
-	${CXX} ${tgsseqsplit_o} ${source_o} ${LD_FLAGS} ${DEUBG_CXX} -o tgsseqsplit
-	mv $@ ../tgsgapcloserbin/
-
-
-
-
-tgsseqgen_cpp = tgsseqgen.cpp
-tgsseqgen_o = tgsseqgen.o
-tgsseqgen : clean ${tgsseqgen_o} ${source_o} ../tgsgapcloserbin
-	${CXX} ${tgsseqgen_o} ${source_o} ${LD_FLAGS} ${DEUBG_CXX} -o tgsseqgen
-	mv $@ ../tgsgapcloserbin/
-
-
-jobs_o=  ${tgsgapcloser_o} ${tgsgapcandidate_o} ${tgsseqsplit_o} ${tgsseqgen_o}
-
-dirty	   =${jobs_o} ${jobs} ${source_o}
-
-../tgsgapcloserbin:
-	mkdir -p ../tgsgapcloserbin
+$(bin_dir)/tgspaf: tgspaf.o $(paf_o) | $(bin_dir)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
 clean:
-	rm -rf ${dirty}
+	rm -f $(objects) $(objects:.o=.d) $(programs)
 
+-include $(objects:.o=.d)

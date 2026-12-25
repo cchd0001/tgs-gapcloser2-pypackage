@@ -1,6 +1,7 @@
 #ifndef __BIOCOMMON_PAF_PAF_H__
 #define __BIOCOMMON_PAF_PAF_H__
 
+#include <iosfwd>
 #include <string>
 #include "biocommon/align_common/align_result.h"
 
@@ -37,6 +38,10 @@ namespace BGIQD {
                 return float(match_len)/float(aligned_len) ;
             }
         };
+
+        // Legacy field swap and end filter; this does not invert alignment tags.
+        // Errors throw std::runtime_error with a 1-based input line number.
+        void Prepare(std::istream &input, std::ostream &output);
     }
 }
 

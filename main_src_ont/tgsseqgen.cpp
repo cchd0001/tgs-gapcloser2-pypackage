@@ -1,312 +1,342 @@
-#include "common/args/argsparser.h"
+#include "appcommon/NativeStages.h"
 #include "common/log/log.h"
 #include "common/log/logfilter.h"
-#include "common/files/file_writer.h"
 #include "common/files/file_reader.h"
-#include "common/error/Error.h"
 
 #include "biocommon/fasta/fasta.h"
 #include "biocommon/seq/tool_func.h"
 
 #include "appcommon/fileName.h"
-
 #include "appcommon/ScaffInfo.h"
 
+#ifndef TGS_NO_STAGE_MAIN
+#include "common/args/argsparser.h"
+#endif
+
+#include <algorithm>
+#include <stdexcept>
+#include <cstddef>
+#include <cstdint>
+#include <fstream>
+#include <iostream>
 #include <map>
-#include <set>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <utility>
+
+namespace {
+
+[[noreturn]] void FileError(const char *action, const std::string &path)
+{
+    throw std::runtime_error(std::string("failed to ") + action + ' ' + path);
+}
+
+void CloseOutput(std::ofstream &out, const std::string &path)
+{
+    out.close();
+    if (!out)
+        FileError("write or close", path);
+}
+
+class WrappedFastaLine
+{
+public:
+    explicit WrappedFastaLine(std::ostream &out) : out(out) {}
+
+    void Write(const char *data, std::size_t size)
+    {
+        while (size > 0 && out)
+        {
+            const auto chunk = std::min(size, width - column);
+            out.write(data, static_cast<std::streamsize>(chunk));
+            data += chunk;
+            size -= chunk;
+            column += chunk;
+            if (column == width)
+            {
+                out.put('\n');
+                column = 0;
+            }
+        }
+    }
+
+    void WriteNs(std::size_t size)
+    {
+        static const std::string ns(width, 'N');
+        while (size > 0 && out)
+        {
+            const auto chunk = std::min(size, ns.size());
+            Write(ns.data(), chunk);
+            size -= chunk;
+        }
+    }
+
+    void Finish()
+    {
+        if (column != 0)
+            out.put('\n');
+    }
+
+private:
+    static constexpr std::size_t width = 100;
+    std::ostream &out;
+    std::size_t column = 0;
+};
 
 struct AppConfig
 {
     BGIQD::SOAP2::FileNames fNames;
-
-    BGIQD::LOG::logger loger;
-
+    BGIQD::SOAP2::FileNames output_names;
+    std::string updated_layout;
     BGIQD::stLFR::ScaffInfoHelper scaff_helper;
 
-    typedef BGIQD::FASTA::SOAP2ContigHead Header;
+    using ContigDetail = BGIQD::stLFR::ContigDetail;
+    using ScaffInfo = BGIQD::stLFR::ScaffInfo;
+    using ContigFasta = BGIQD::FASTA::Fasta<BGIQD::FASTA::SOAP2ContigHead>;
+    using Reader = BGIQD::FASTA::FastaReader<ContigFasta>;
+    using NameIndex = std::map<std::string, const ScaffInfo *>;
 
-    typedef BGIQD::FASTA::Fasta<Header> ContigFasta;
-
-    typedef BGIQD::FASTA::FastaReader<ContigFasta> Reader;
-
-    std::map<unsigned int , ContigFasta> contigs;
-
-    std::set<unsigned int> used;
-
-    void Init( const std::string & prefix )
-    {
-        fNames.Init(prefix);
-        BGIQD::LOG::logfilter::singleton().get("TGSSeqGen",BGIQD::LOG::loglevel::INFO, loger);
-    }
+    std::map<unsigned int, std::string> contigs;
+    std::map<long, std::string> name_map;
 
     void LoadScaffInfos()
     {
-        auto  in = BGIQD::FILES::FileReaderFactory
-            ::GenerateReaderFromFileName(fNames.updated_scaff_infos());
-        if( in == NULL )
-            FATAL("failed to open xxx.updated_scaff_infos to read");
-
+        const auto &path = updated_layout;
+        std::unique_ptr<std::istream> in(BGIQD::FILES::FileReaderFactory::GenerateReaderFromFileName(path));
+        if (!in)
+            FileError("open", path);
         scaff_helper.LoadAllScaff(*in);
-        delete in ;
     }
 
     void LoadContigs()
     {
-        auto in = BGIQD::FILES::FileReaderFactory
-            ::GenerateReaderFromFileName(fNames.contig());
-        if( in == NULL )
-            FATAL("failed to open xxx.contig to read");
+        const auto path = fNames.contig();
+        std::unique_ptr<std::istream> in(BGIQD::FILES::FileReaderFactory::GenerateReaderFromFileName(path));
+        if (!in)
+            FileError("open", path);
 
-        Reader reader;
-        ContigFasta tmp ;
-        while( reader.LoadNextFasta(*in , tmp) )
+        ContigFasta tmp;
+        while (Reader::LoadNextFasta(*in, tmp))
         {
-            contigs[tmp.head.contigId] = tmp ;
+            const auto id = tmp.head.contigId;
+            contigs[id] = std::move(tmp.seq.atcgs);
         }
-        delete in ;
+        // Exhaustion may set eofbit and failbit; badbit is always an error.
+        if (in->bad() || !in->eof())
+            FileError("read", path);
     }
 
-    struct DiffDetail
-    {
-        char type ;
-        int  now_s; /* 1base */ 
-        int  now_e; /* 1base */
-        int  old_s; /* 1base */
-        int  old_e; /* 1base */
-    };
-    struct SeqDetail
-    {
-        std::string str;
-        int nsize ;
-        int fill_size ;
-        int cut_size ;
-        int seq_size ;
-        int start_n ;
-        void SetN(int i )
-        {
-            assert( i >= 0);
-            cut_size = -1 ;
-            fill_size = -1;
-            nsize = i ;
-        }
-        void SetStartN( int i )
-        {
-            assert( i >= 0);
-            start_n = i ;
-        }
-        void SetCut( int i )
-        {
-            assert( i >= 0);
-            cut_size = i ;
-            fill_size = -1 ;
-            nsize = -1 ;
-        }
-
-        void SetFill( int i )
-        {
-            assert( i >= 0);
-            cut_size = -1 ;
-            fill_size = i ;
-            nsize = -1 ;
-        }
-    };
-
-    SeqDetail get_atcg( const BGIQD::stLFR::ContigDetail & detail )
-    {
-        SeqDetail ret;
-        std::string str = contigs.at(detail.contig_id).seq.atcgs ;
-        if( ! detail.orientation )
-            str = BGIQD::SEQ::seqCompleteReverse(str);
-        ret.SetStartN(0);
-        if( detail.extra.find(BGIQD::stLFR::ContigDetail::PREV_N) != detail.extra.end() ) {
-            int prev_n = std::stoi(detail.extra.at(BGIQD::stLFR::ContigDetail::PREV_N));
-            if( prev_n > 0 ) {
-                ret.SetStartN(prev_n);
-                str = std::string(prev_n,'N') + str ;
-            }
-        }
-        if( detail.gap_size > 0 )
-        {
-            ret.seq_size = str.size();
-            if( detail.extra.find(BGIQD::stLFR::ContigDetail::ONT_FILL) 
-                    != detail.extra.end() )
-            {
-                str += detail.extra.at(BGIQD::stLFR::ContigDetail::ONT_FILL);
-                assert(detail.gap_size ==
-                        detail.extra.at(
-                            BGIQD::stLFR::ContigDetail::ONT_FILL
-                            ).size());
-                ret.SetFill(detail.gap_size);
-            }
-            else
-            {
-                str += std::string(detail.gap_size,'N');
-                ret.SetN(detail.gap_size);
-            }
-        }
-        else if ( detail.gap_size < 0 )
-        {
-            if(  (int)str.length() + detail.gap_size > 0 )
-            {
-                str = str.substr(0,str.length() + detail.gap_size);
-                ret.seq_size = str.length() ;//+ detail.gap_size ;
-            }
-            else
-            {
-                str = "";
-                ret.seq_size = 0 ; 
-            };
-            ret.SetCut(-detail.gap_size);
-        }
-        else
-        {
-            ret.seq_size = str.size();
-            ret.SetN(0);
-            // gap size = 0
-            ;
-        }
-
-        ret.str = str;
-        return ret ;
-    };
-    std::map< std::string , std::vector<DiffDetail> > all_details;
-
-    void PrintScaffSeqs()
-    {
-        auto out = BGIQD::FILES::FileWriterFactory
-            ::GenerateWriterFromFileName(fNames.scaff_seqs()) ;
-        if( out == NULL )
-            FATAL(" failed to open xxx.scaff_seqs for write !");
-
-        for( const auto & pair : scaff_helper.all_scaff)
-        {
-            std::vector<DiffDetail> details ;
-            std::string scaff_name ;
-            if( name_map.find(pair.first) == name_map.end() )
-                scaff_name = "scaffold_"+std::to_string(pair.first);
-            else
-                scaff_name = name_map.at(pair.first);
-            (*out)<<'>'<<scaff_name<<'\n';
-            std::string str ;
-            int start_pos = 1 ;
-            DiffDetail seq;
-            //bool first = true ;
-            for( const auto & i : pair.second.a_scaff )
-            {
-                //if( first && i.contig_len == 0 && i.gap_size > 0) { // bug patch for N zone
-                //    str += std::string(i.gap_size,'N');
-                //    start_pos += i.gap_size ;
-                //    first = false ;
-                //    continue ;
-                //}
-                //first = false ;
-                used.insert(i.contig_id);
-                auto ret =  get_atcg(i);
-                if( ret.seq_size  == 0 )
-                    continue ;
-                str += ret.str ;
-                // push seq info
-                seq.type = 'S';
-                seq.now_s = start_pos ;
-                seq.now_e = start_pos + ret.seq_size -1 ;
-                seq.old_s = i.start_pos ;
-                if( ret.start_n > 0 ) {
-                    seq.old_s -= ret.start_n ;
-                    assert( seq.old_s > 0 ) ;
-                }
-                seq.old_e = seq.old_s + ret.seq_size -1 ;
-                details.push_back(seq);
-                start_pos = seq.now_e +1 ;
-                if( ret.nsize > 0 )
-                {
-                    // push n info
-                    DiffDetail ninfo ;
-                    ninfo.type = 'N';
-                    ninfo.now_s = start_pos ;
-                    ninfo.now_e = ninfo.now_s + ret.nsize  -1 ;
-                    details.push_back(ninfo);
-                    start_pos = ninfo.now_e +1 ;
-                }
-                if( ret.fill_size> 0 )
-                {
-                    // push n info
-                    DiffDetail finfo ;
-                    finfo.type = 'F';
-                    finfo.now_s = start_pos ;
-                    finfo.now_e = finfo.now_s + ret.fill_size -1 ;
-                    details.push_back(finfo);
-                    start_pos = finfo.now_e +1 ;
-                }
-            }
-            (*out)<<BGIQD::SEQ::blockSeq(str,100);
-            all_details[scaff_name]=details;
-        }
-        delete out ;
-    }
-
-    void PrintDetails()
-    {
-        auto detail_f= BGIQD::FILES::FileWriterFactory
-            ::GenerateWriterFromFileName(fNames.gap_fill_detail()) ;
-        if( detail_f == NULL )
-            FATAL(" failed to open xxx.gap_fill_detail for write !");
-        for( const auto & pair : all_details )
-        {
-            (*detail_f)<<'>'<<pair.first<<'\n';
-            for( const auto & d : pair.second )
-            {
-                (*detail_f)<<d.now_s<<'\t'
-                    <<d.now_e<<'\t'
-                    <<d.type;
-                if( d.type == 'S' )
-                    (*detail_f)<<'\t'<<d.old_s<<'\t'
-                        <<d.old_e<<'\t';
-                (*detail_f)<<'\n';
-            }
-        }
-        delete detail_f;
-    }
-
-    std::map<long , std::string > name_map ;
     void LoadNameMap()
     {
-        auto in = BGIQD::FILES::FileReaderFactory
-            ::GenerateReaderFromFileName(fNames.name_map());
-        if( in == NULL )
-            FATAL("failed to open xxx.name_map to read");
-        auto readline = [this](const std::string & line )
+        const auto path = fNames.name_map();
+        std::unique_ptr<std::istream> in(BGIQD::FILES::FileReaderFactory::GenerateReaderFromFileName(path));
+        if (!in)
+            FileError("open", path);
+
+        std::string line;
+        while (std::getline(*in, line))
         {
-            long id = -1 ; std::string name ;
-            std::istringstream ist(line);
-            ist>>id >>name;
-            if( id >= 0 )
-                name_map[id] = name ;
-        };
-        BGIQD::FILES::FileReaderFactory::EachLine(*in,readline);
-        delete in ;
+            long id;
+            std::string name;
+            std::istringstream fields(line);
+            if (!(fields >> id >> name) || id <= 0 || !name_map.emplace(id, std::move(name)).second)
+                throw std::runtime_error("invalid or duplicate ID in " + path);
+        }
+        if (in->bad() || !in->eof())
+            FileError("read", path);
     }
-} config;
 
+    std::string ScaffoldName(int id) const
+    {
+        const auto entry = name_map.find(id);
+        return entry == name_map.end() ? "scaffold_" + std::to_string(id) : entry->second;
+    }
 
-int main(int argc , char ** argv)
+    struct Segment
+    {
+        const std::string &bases;
+        const std::string *fill;
+        int prev_n;
+        std::size_t source_size;
+    };
+
+    Segment DescribeSegment(const ContigDetail &detail) const
+    {
+        const auto &bases = contigs.at(detail.contig_id);
+        const auto prev = detail.extra.find(ContigDetail::PREV_N);
+        const int prev_n = prev == detail.extra.end() ? 0 : std::max(0, std::stoi(prev->second));
+        std::size_t source_size = bases.size() + prev_n;
+        const std::string *fill = nullptr;
+        if (detail.gap_size < 0)
+        {
+            // Trim the tail of the oriented sequence, including PREV_N if necessary.
+            const auto trim = static_cast<std::size_t>(-static_cast<std::int64_t>(detail.gap_size));
+            source_size = trim < source_size ? source_size - trim : 0;
+        }
+        else if (detail.gap_size > 0)
+        {
+            const auto it = detail.extra.find(ContigDetail::ONT_FILL);
+            if (it != detail.extra.end())
+            {
+                fill = &it->second;
+                if (fill->size() != static_cast<std::size_t>(detail.gap_size))
+                    throw std::runtime_error("fill length does not match gap size for contig " + std::to_string(detail.contig_id));
+            }
+        }
+        // A zero retained source suppresses the entire record, including any gap.
+        return Segment{bases, fill, prev_n, source_size};
+    }
+
+    void PrintScaffSeqs() const
+    {
+        const auto path = output_names.scaff_seqs();
+        std::ofstream out(path.c_str());
+        if (!out)
+            FileError("open", path);
+
+        for (const auto &entry : scaff_helper.all_scaff)
+        {
+            out << '>' << ScaffoldName(entry.first) << '\n';
+            WrappedFastaLine line(out);
+            for (const auto &detail : entry.second.a_scaff)
+            {
+                if (!out)
+                    break;
+                const auto segment = DescribeSegment(detail);
+                if (segment.source_size == 0)
+                    continue;
+
+                const auto prefix = std::min(segment.source_size, static_cast<std::size_t>(segment.prev_n));
+                line.WriteNs(prefix);
+                const auto retained = segment.source_size - prefix;
+                if (retained > 0)
+                {
+                    if (detail.orientation)
+                        line.Write(segment.bases.data(), retained);
+                    else
+                    {
+                        const auto reverse = BGIQD::SEQ::seqCompleteReverse(segment.bases);
+                        line.Write(reverse.data(), retained);
+                    }
+                }
+                if (segment.fill)
+                    line.Write(segment.fill->data(), segment.fill->size());
+                else if (detail.gap_size > 0)
+                    line.WriteNs(static_cast<std::size_t>(detail.gap_size));
+            }
+            line.Finish();
+            if (!out)
+                break;
+        }
+        CloseOutput(out, path);
+    }
+
+    void PrintDetails(const NameIndex &by_name) const
+    {
+        const auto path = output_names.gap_fill_detail();
+        std::ofstream out(path.c_str());
+        if (!out)
+            FileError("open", path);
+
+        for (const auto &entry : by_name)
+        {
+            out << '>' << entry.first << '\n';
+            std::int64_t now_start = 1;
+            for (const auto &detail : entry.second->a_scaff)
+            {
+                if (!out)
+                    break;
+                const auto segment = DescribeSegment(detail);
+                if (segment.source_size == 0)
+                    continue;
+
+                // Legacy S coordinates are 1-based inclusive scaffold coordinates,
+                // not contig offsets: PREV_N shifts the start back, and the end
+                // spans the retained source after trimming, excluding any N/F gap.
+                const auto length = static_cast<std::int64_t>(segment.source_size);
+                const auto old_start = static_cast<std::int64_t>(detail.start_pos) - segment.prev_n;
+                if (old_start <= 0)
+                    throw std::runtime_error("invalid source position for contig " + std::to_string(detail.contig_id));
+                const auto now_end = now_start + length - 1;
+                out << now_start << '\t' << now_end << "\tS\t"
+                    << old_start << '\t' << old_start + length - 1 << "\t\n";
+                now_start = now_end + 1;
+                if (detail.gap_size > 0)
+                {
+                    const auto gap_end = now_start + detail.gap_size - 1;
+                    out << now_start << '\t' << gap_end << '\t' << (segment.fill ? 'F' : 'N') << '\n';
+                    now_start = gap_end + 1;
+                }
+            }
+            if (!out)
+                break;
+        }
+        CloseOutput(out, path);
+    }
+
+    void WriteOutputs() const
+    {
+        // Only names and pointers are indexed. The name-ordered pass computes
+        // lengths from the input, without rebuilding or retaining sequence text.
+        NameIndex by_name;
+        for (const auto &entry : scaff_helper.all_scaff)
+        {
+            const auto inserted = by_name.emplace(ScaffoldName(entry.first), &entry.second);
+            if (!inserted.second)
+                throw std::runtime_error("duplicate scaffold name: " + inserted.first->first);
+        }
+        PrintScaffSeqs();
+        PrintDetails(by_name);
+    }
+};
+
+} // namespace
+
+void BGIQD::NATIVE::GenerateScaffolds(const std::string &prefix, std::ostream *log)
+{
+    BGIQD::SOAP2::FileNames names;
+    names.Init(prefix);
+    GenerateScaffoldsTo(prefix, names.updated_scaff_infos(), prefix, log);
+}
+
+void BGIQD::NATIVE::GenerateScaffoldsTo(const std::string &assembly_prefix, const std::string &updated_layout,
+                                       const std::string &output_prefix, std::ostream *log)
+{
+    AppConfig config;
+    config.fNames.Init(assembly_prefix);
+    config.output_names.Init(output_prefix);
+    config.updated_layout = updated_layout;
+    BGIQD::LOG::logger logger;
+    BGIQD::LOG::logfilter::singleton().get("TGSSeqGen", BGIQD::LOG::loglevel::INFO, logger, log);
+    BGIQD::LOG::timer timer(logger, "TGSSeqGen");
+
+    config.LoadScaffInfos();
+    config.LoadContigs();
+    config.LoadNameMap();
+    config.WriteOutputs();
+}
+
+#ifndef TGS_NO_STAGE_MAIN
+int main(int argc, char **argv)
 {
     START_PARSE_ARGS
-        DEFINE_ARG_REQUIRED(std::string, prefix ,"prefix of files.\n\
+        DEFINE_ARG_REQUIRED(std::string, prefix, "prefix of files.\n\
                                             Input\n\
                                                     xxx.contig\n\
                                                     xxx.updated_scaff_infos\n\
                                                     xxx.name_map\n\
                                             Output\n\
                                                     xxx.scaff_seqs\n\
-                                                    xxx.fill_detail");
+                                                    xxx.gap_fill_detail");
     END_PARSE_ARGS;
-    config.Init( prefix.to_string() );
-    BGIQD::LOG::timer t(config.loger,"TGSSeqGen");
 
-    config.LoadScaffInfos();
-    config.LoadContigs();
-    config.LoadNameMap();
-    config.PrintScaffSeqs();
-    config.PrintDetails();
+    try {
+        BGIQD::NATIVE::GenerateScaffolds(prefix.to_string(), nullptr);
+    } catch (const std::exception &error) {
+        std::cerr << "tgsseqgen: " << error.what() << '\n';
+        return 1;
+    }
     return 0;
 }
+#endif

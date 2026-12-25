@@ -1,0 +1,3 @@
+/tgsgapcloser2 text eol=lf
+/tgsgapcloser2-legacy text eol=lf whitespace=-blank-at-eol
+/.github/workflows/*.yml text eol=lf

@@ -2,15 +2,19 @@
 #define __COMMON_ERROR_H__
 
 #include <cassert>
+#include <cstdlib>
 #include <iostream>
-
+#ifdef TGS_NO_STAGE_MAIN
+#include <sstream>
+#include <stdexcept>
+#define FATAL(msg) do { std::ostringstream message; message << msg; throw std::runtime_error(message.str()); } while (false)
+#else
 #define FATAL( msg ) \
     {\
-        assert( 0 && msg );\
         std::cerr<<"FATAL : "<<msg<<std::endl;\
-        std::cerr<<"now exiting program ... "<<msg<<std::endl;\
-        exit(0);\
+        std::exit(EXIT_FAILURE);\
     }
+#endif
 
 #define WARN( msg ) \
     {\

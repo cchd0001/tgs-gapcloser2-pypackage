@@ -3,7 +3,7 @@
 
 #include "minimap2/minimap.h"
 #include <string>
-#include <cstring>
+#include <cstdlib>
 #include <cassert>
 #include <iostream>
 namespace BGIQD {
@@ -15,7 +15,8 @@ namespace BGIQD {
                 const std::string & right ,        /*query*/
                 float aligned_factor,
                 float idy_factor,
-                int overlap_len
+                int overlap_len,
+                std::ostream &diagnostics = std::cerr
                 )
         {
             int ref_len = left.size() ;
@@ -26,19 +27,16 @@ namespace BGIQD {
             mm_set_opt(0, &iopt, &mopt);
             mopt.flag |= MM_F_CIGAR; // perform alignment
             // index ref
-            const char *fake_name = "N/A";
-            char *s;
-            s = (char*)calloc(left.size() + 1, 1);
-            memcpy(s, left.c_str(), left.size());
+            const char *seqs[] = {left.c_str()};
+            const char *names[] = {"N/A"};
             mm_idx_t *mi = mm_idx_str(1, /*-w*/  /* same as minimap2 default*/
                     11,                   /*-k*/
                     0,                    /*-H*/
                     14,                   /*bucket-bits*/
                     1,                    /*number of seq*/
-                    (const char**)&s,     /*seq*/
-                    (const char**)&fake_name /* name ,could be NULL */
+                    seqs,
+                    names
                     );
-            free(s); s=NULL ;
             mm_mapopt_update(&mopt, mi); 
             mm_tbuf_t *tbuf = mm_tbuf_init(); 
 
@@ -51,8 +49,7 @@ namespace BGIQD {
             {
 
                 mm_reg1_t *r = &reg[j];
-                assert(r->p); // with MM_F_CIGAR, this should not be NULL
-                std::cerr<<overlap_len<<'\t'
+                diagnostics<<overlap_len<<'\t'
                     <<ref_len<<'\t'
                     <<r->blen<<'\t'
                     <<float(r->blen) / float(overlap_len) <<'\t'
@@ -62,7 +59,7 @@ namespace BGIQD {
                 && ret < 0)
                 {
                     ret = r->rs ;
-                    std::cerr<<" accept this overlap "<<'\n';
+                    diagnostics<<" accept this overlap "<<'\n';
                 }
 
                 free(r->p);

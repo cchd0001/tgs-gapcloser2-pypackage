@@ -4,33 +4,17 @@
 namespace BGIQD{
 namespace LOG {
 
-    logfilter* logfilter::the_one = NULL ;
-    //TODO : not thread safe here.
-    logfilter & logfilter::singleton() 
+    logfilter &logfilter::singleton()
     {
-        if( the_one == NULL )
-        {
-            the_one = new logfilter();
-        }
-        return *the_one;
+        static logfilter instance;
+        return instance;
     }
 
-    void logfilter::get(const std::string module, BGIQD::LOG::loglevel level, logger & ret)
+    void logfilter::get(const std::string module, BGIQD::LOG::loglevel level,
+                        logger &ret, std::ostream *sink)
     {
-        themes.push_back((ilogtheme*)( new detaillog(module,levelname(level))));
-        //themes.push_back((ilogtheme*)( new simplelog()));
-        ret.ost = & std::cerr ;
-        ret.theme = themes.back();
-        //TODO : parse argument and filter!
-    }
-
-    logfilter::~logfilter()
-    {
-        for(size_t i = 0 ; i < themes.size() ; i++)
-        {
-            delete themes[i];
-            themes[i] = NULL;
-        }
+        ret.ost = sink ? sink : &std::cerr;
+        ret.theme.reset(new detaillog(module, levelname(level)));
     }
 }
 }

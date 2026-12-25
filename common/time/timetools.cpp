@@ -30,7 +30,8 @@ namespace TIME{
 
     std::string timepoint::to_string() const 
     {
-        tm * localt = localtime(&wall.tv_sec);
+        const time_t seconds = wall.tv_sec;
+        tm * localt = localtime(&seconds);
         //UTC   2017/12/19  15:33:33
         return std::string(tzname[0]) + "\t"
                 + std::to_string(localt->tm_year+1900)+"/"

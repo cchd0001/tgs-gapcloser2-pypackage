@@ -1,16 +1,15 @@
+#ifndef TGS_NO_STAGE_MAIN
 #include "common/args/argsparser.h"
+#endif
 #include "common/log/log.h"
 #include "common/log/logfilter.h"
-#include "common/files/file_writer.h"
-#include "common/files/file_reader.h"
 #include "common/string/stringtools.h"
 #include "common/error/Error.h"
 #include "common/stl/mapHelper.h"
 #include "common/freq/freq.h"
 
-#include "biocommon/fastq/fastq.h"
-#include "biocommon/fasta/fasta.h"
-#include "biocommon/paf/PAF.h"
+#include "appcommon/LoadReads.h"
+#include "appcommon/NativeStages.h"
 #include "biocommon/seq/tool_func.h"
 
 #include "appcommon/contigPairInfo.h"
@@ -24,139 +23,49 @@
 #include <set>
 #include <algorithm>
 #include <cstdlib>
+#include <fstream>
+#include <stdexcept>
 
-typedef BGIQD::FASTQ::Id_Desc_Head QHeader;
+namespace {
 
-typedef BGIQD::FASTQ::Fastq<QHeader> QONTRead;
-
-typedef BGIQD::FASTQ::FastqReader<QONTRead> QReader ;
-
-typedef BGIQD::FASTA::Id_Desc_Head AHeader;
-
-typedef BGIQD::FASTA::Fasta<AHeader> AONTRead;
-
-typedef BGIQD::FASTA::FastaReader<AONTRead> AReader ;
-
-typedef BGIQD::SEQ::seq Seq;
-
-typedef std::vector<BGIQD::PAF::PAF_Item>  Contig2ONT;
-
-typedef std::map<std::string , Contig2ONT> Contig2ONTReads;
+using BGIQD::PAF::Contig2ONTReads;
 
 struct AppConfig
 {
 
     std::string  contig_2_ont_paf_file ;
 
-    std::map<std::string , Seq> reads ;
+    BGIQD::ONT::ReadSequences reads;
 
-    std::map<unsigned int, Contig2ONTReads> aligned_data;
+    BGIQD::PAF::ContigAlignments aligned_data;
 
     BGIQD::stLFR::ScaffInfoHelper scaff_info_helper;
 
     BGIQD::LOG::logger loger;
 
-    void Init()
+    void Init(std::ostream *log)
     {
         BGIQD::LOG::logfilter::singleton().
-            get("TGSGapCandidate",BGIQD::LOG::loglevel::INFO, loger);
+            get("TGSGapCandidate",BGIQD::LOG::loglevel::INFO, loger, log);
     }
 
     void LoadONTReads()
     {
-        BGIQD::LOG::timer t(loger,"LoadONTReads");
-        std::string  ont_reads_file = "";
-        if(  ont_read_a.empty() )
-        {
-            ont_reads_file = ont_read_q ;
-            auto in = BGIQD::FILES::FileReaderFactory
-                ::GenerateReaderFromFileName(ont_reads_file);
-            if ( in == NULL )
-                FATAL(" failed to open the ont_read_q to read ");
-            QReader reader ;
-            QONTRead tmp ;
-            while( reader.LoadNextFastq(*in ,tmp) )
-            {
-                reads[tmp.head.Id] = tmp.seq ;
-            }
-            delete in ;
-        }
-        else
-        {
-            ont_reads_file = ont_read_a ;
-            auto in = BGIQD::FILES::FileReaderFactory
-                ::GenerateReaderFromFileName(ont_reads_file);
-            if ( in == NULL )
-                FATAL(" failed to open the ont_read_a to read ");
-            AReader reader ;
-            AONTRead tmp ;
-            while( reader.LoadNextFasta(*in ,tmp) )
-            {
-                reads[tmp.head.Id] = tmp.seq ;
-            }
-            loger<<BGIQD::LOG::lstart()<<">total load ONT reads : \n"
-                <<reads.size()<<BGIQD::LOG::lend();
-            delete in ;
-        }
+        BGIQD::LOG::timer timer(loger, "LoadONTReads");
+        BGIQD::ONT::LoadAlignedReads(ont_read_a, ont_read_q, aligned_data, reads);
+        loger << BGIQD::LOG::lstart() << "Loaded aligned long reads: "
+              << reads.size() << BGIQD::LOG::lend();
     }
 
-    void LoadPAF()
-    {
-        BGIQD::LOG::timer t(loger,"LoadPAF");
-        auto in = BGIQD::FILES::FileReaderFactory
-            ::GenerateReaderFromFileName( contig_2_ont_paf_file  );
-        if ( in == NULL )
-            FATAL(" failed to open the contig_2_ont_paf_file to read ");
-
-        BGIQD::PAF::PAF_Item tmp ;
-        std::string line ;
-        std::map<std::string , std::set<unsigned int >> read_2_contig ;
-        while( ! std::getline( *in , line ).eof()  )
-        {
-            tmp.InitFromString(line);
-            if ( tmp.aligned_len < min_match ) continue ;
-            if ( tmp.IDY() < min_idy ) continue ;
-            unsigned int contig = std::stoul( tmp.query_name );
-            aligned_data[contig][tmp.target_name].push_back(tmp);
-            read_2_contig[tmp.target_name].insert(contig);
-        }
-        delete in ;
-
-        BGIQD::FREQ::Freq<int>  contig2read_num_freq ;
-        BGIQD::FREQ::Freq<int>  contig2a_read_freq;
-        BGIQD::FREQ::Freq<int>  read2contig_freq;
-
-        for( const auto & pair : read_2_contig )
-        {
-            read2contig_freq.Touch(pair.second.size());
-        }
-        for( const auto & pair1 : aligned_data )
-        {
-            contig2read_num_freq.Touch(pair1.second.size());
-            for( const auto & pair2 : pair1.second)
-            {
-                contig2a_read_freq.Touch(pair2.second.size());
-            }
-        }
-        loger<<BGIQD::LOG::lstart()<<">the read2contig freq is \n"
-            <<read2contig_freq.ToString()<<BGIQD::LOG::lend();
-
-        loger<<BGIQD::LOG::lstart()<<">the contig2read_num_freq freq is \n"
-            <<contig2read_num_freq.ToString()<<BGIQD::LOG::lend();
-
-        loger<<BGIQD::LOG::lstart()<<">the contig2a_read_freq freq is \n"
-            <<contig2a_read_freq.ToString()<<BGIQD::LOG::lend();
-    }
-
-    void LoadScaffInfo()
+    void LoadScaffInfo(std::istream &layout)
     {
         BGIQD::LOG::timer t(loger,"LoadScaffInfo");
-        scaff_info_helper.LoadAllScaff(std::cin) ;
+        scaff_info_helper.LoadAllScaff(layout);
     }
 
-    int max_hang ;
-    float fa ;
-    float fb ;
+    int max_hang = 2000;
+    float fa = 1.0f;
+    float fb = 6.0f;
 
     std::map<std::string , BGIQD::SUBSETS::SubSets> pos_caches;
     std::map<std::string , BGIQD::NONREPEAT::NonRepeatFilter> pos_caches_non;
@@ -165,7 +74,11 @@ struct AppConfig
     void UpdatePosCache(const std::string & name , int s , int e ,bool need_reverse,int curr_scaff_id, int curr_gap_id )
     {
         if( candidate_merge )
+        {
+            if (s > e)
+                throw std::runtime_error("invalid candidate interval for read: " + name);
             pos_caches[name].Push(s,e,curr_scaff_id,curr_gap_id);
+        }
         else
             pos_caches_split.push_back( std::make_tuple( name ,s  , e ,need_reverse, curr_scaff_id, curr_gap_id ) );
     }
@@ -406,6 +319,8 @@ struct AppConfig
                 }
                 gap_id = prev.contig_id ;
                 BGIQD::stLFR::PairPN scaff_pn;
+                if (prev.contig_id == next.contig_id)
+                    throw std::runtime_error("repeated adjacent contig in scaffold: " + std::to_string(prev.contig_id));
                 scaff_pn.InitFromScaffInfo(prev,next);
                 int used_read = 0 ;
                 BGIQD::ONT::ONT2GapInfos chooses ;
@@ -449,7 +364,7 @@ struct AppConfig
         loger<<BGIQD::LOG::lstart()<<"#failed by overlap check: "<<noverlap_f<<BGIQD::LOG::lend() ;
     }
 
-    void PrintCandidate()
+    void PrintCandidate(std::ostream &output)
     {
         BGIQD::FREQ::Freq<int>  cut_freq ;
         long long candidate_id = 0;
@@ -465,14 +380,14 @@ struct AppConfig
             {
                 candidate_id ++ ;
                 this_cut += e-s+1 ;
-                std::cout<<">seq_"<<candidate_id
+                output<<">seq_"<<candidate_id
                          <<"    #read_name:"<<pair.first
                          <<"    #read_start:"<<s
                          <<"    #read_end:"<<e
                          <<"    #scaff_id:"<<pair.second.scaff_id
                          <<"    #gap_id:"<<pair.second.gap_id
                          <<'\n';
-                std::cout<<ont_read.substr(s,e-s+1)<<'\n';
+                output<<ont_read.substr(s,e-s+1)<<'\n';
             }
             total_cut += this_cut ;
             cut_freq.Touch( (this_cut) *100/ont_read.size() );
@@ -483,7 +398,7 @@ struct AppConfig
             std::tie(name,s,e,need_reverse,scaff_id,gap_id)=data;
             const auto & ont_read = reads.at(name).atcgs ;
             candidate_id ++ ;
-            std::cout<<">seq_"<<candidate_id
+            output<<">seq_"<<candidate_id
                      <<"    #read_name:"<<name
                      <<"    #read_start:"<<s
                      <<"    #read_end:"<<e
@@ -491,9 +406,9 @@ struct AppConfig
                      <<"    #gap_id:"<<gap_id
                      <<'\n';
             if( ! need_reverse )
-                std::cout<<ont_read.substr(s,e-s+1)<<'\n';
+                output<<ont_read.substr(s,e-s+1)<<'\n';
             else 
-                std::cout<<BGIQD::SEQ::seqCompleteReverse(ont_read.substr(s,e-s+1))<<'\n';
+                output<<BGIQD::SEQ::seqCompleteReverse(ont_read.substr(s,e-s+1))<<'\n';
         }
         if( candidate_merge )
         {
@@ -508,17 +423,60 @@ struct AppConfig
 
     std::string ont_read_a  ;
     std::string ont_read_q  ;
-    int min_match ;
-    int max_nread ;
-    int min_nread ;
-    float min_idy ;
-    bool candidate_merge ;
-    int candidate_max ;
-    bool candidate_shake_filter ;
-    float candidate_shake_factor ;
+    int min_match = 0;
+    int max_nread = -1;
+    int min_nread = 1;
+    float min_idy = 0.0f;
+    bool candidate_merge = false;
+    int candidate_max = -1;
+    bool candidate_shake_filter = false;
+    float candidate_shake_factor = 0.7f;
 
-} config ;
+    void Run(std::istream &layout, std::ostream &output, std::ostream *log)
+    {
+        Init(log);
+        BGIQD::LOG::timer t(loger,"TGSGapCandidata");
+        if (!BGIQD::PAF::LoadContigAlignments(contig_2_ont_paf_file,
+                min_match, min_idy, aligned_data, loger))
+            throw std::runtime_error("failed to load PAF: " + contig_2_ont_paf_file);
+        LoadScaffInfo(layout);
+        LoadONTReads();
+        ParseAllGap();
+        PrintCandidate(output);
+        output.flush();
+        if (!output)
+            throw std::runtime_error("failed to write candidate FASTA");
+    }
+};
 
+} // namespace
+
+void BGIQD::NATIVE::SelectCandidates(const std::string &reads, const std::string &paf,
+                                     const std::string &layout, const std::string &output,
+                                     int min_nread, int max_nread, int max_candidate, std::ostream *log)
+{
+    AppConfig config;
+    config.ont_read_a = reads;
+    config.contig_2_ont_paf_file = paf;
+    config.min_nread = min_nread;
+    config.max_nread = max_nread;
+    config.candidate_max = max_candidate;
+    // Match the pipeline's candidate selection flags, not the bare CLI defaults.
+    config.candidate_merge = true;
+    config.candidate_shake_filter = true;
+    std::ifstream layout_stream(layout);
+    if (!layout_stream)
+        throw std::runtime_error("cannot open scaffold layout: " + layout);
+    std::ofstream output_stream(output);
+    if (!output_stream)
+        throw std::runtime_error("cannot open candidate FASTA: " + output);
+    config.Run(layout_stream, output_stream, log);
+    output_stream.close();
+    if (!output_stream)
+        throw std::runtime_error("failed to close candidate FASTA: " + output);
+}
+
+#ifndef TGS_NO_STAGE_MAIN
 int main(int argc , char ** argv)
 {
     START_PARSE_ARGS
@@ -538,6 +496,7 @@ int main(int argc , char ** argv)
     DEFINE_ARG_OPTIONAL(int , candidate_max , "max number of candidates that 1 reads can provide for 1 gap , -1 means all","-1");
     END_PARSE_ARGS;
 
+    AppConfig config;
     if( ! ont_reads_q.setted && ! ont_reads_a.setted )
         FATAL("please give the ont reads !!!");
     if( ont_reads_a.setted )
@@ -563,19 +522,13 @@ int main(int argc , char ** argv)
     config.candidate_shake_factor = candidate_shake_factor.to_float();
     config.candidate_shake_filter = candidate_shake_filter.to_bool();
 
-    config.Init();
-    BGIQD::LOG::timer t(config.loger,"TGSGapCandidata");
-
-    config.LoadONTReads() ;
-
-    config.LoadPAF() ;
-
-    config.LoadScaffInfo();
-
-    config.ParseAllGap();
-
-    config.PrintCandidate();
-
-    return 0 ;
+    try {
+        config.Run(std::cin, std::cout, nullptr);
+    } catch (const std::exception &error) {
+        std::cerr << "tgsgapcandidate: " << error.what() << '\n';
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
 }
+#endif // TGS_NO_STAGE_MAIN
 

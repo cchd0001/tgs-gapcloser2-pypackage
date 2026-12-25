@@ -1,0 +1,84 @@
+name: Refactor validation
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      minimap2_ref:
+        description: 'Additional minimap2 tag or public ref to test'
+        required: false
+        type: string
+        default: 'v2.31'
+
+jobs:
+  paired-regression:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - minimap2: baseline
+            ref: ''
+          - minimap2: current
+            ref: ${{ inputs.minimap2_ref || 'v2.31' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
+      - name: Select minimap2 for both versions
+        env:
+          MINIMAP_REF: ${{ matrix.ref }}
+        run: |
+          set -eu
+          if [ -n "$MINIMAP_REF" ]; then
+            git check-ref-format --allow-onelevel "$MINIMAP_REF"
+            git -C minimap2 fetch --depth=1 -- origin "$MINIMAP_REF"
+            git -C minimap2 checkout --detach FETCH_HEAD
+          fi
+          git -C minimap2 rev-parse HEAD
+          make -C minimap2 -j2
+          "$PWD/minimap2/minimap2" --version
+          echo "$PWD/minimap2" >> "$GITHUB_PATH"
+      - name: Build and test the refactor
+        run: |
+          make
+          bash -n tgsgapcloser2
+          python -m unittest discover -s test -p 'test_refactor_*.py' -v
+      - name: Compare original and refactor at the same minimap2 version
+        env:
+          MINIMAP_VERSION: ${{ matrix.minimap2 }}
+        run: |
+          set -eu
+          root=$PWD
+          scratch=$(mktemp -d)
+          mkdir -p "$scratch/original"
+          git archive 710b310 | tar -x -C "$scratch/original"
+          rm -d "$scratch/original/minimap2" 2>/dev/null || true
+          ln -s "$root/minimap2" "$scratch/original/minimap2"
+          make -C "$scratch/original"
+          # The original linked v2.17 CLI does not support the legacy HiFi -U flag.
+          types='ont pb'
+          if [ "$MINIMAP_VERSION" != baseline ]; then types="$types hifi"; fi
+          for reads_type in $types; do
+            mkdir -p "$scratch/legacy-$reads_type" "$scratch/refactor-$reads_type"
+            (
+              cd "$scratch/legacy-$reads_type"
+              "$scratch/original/tgsgapcloser2" --scaff "$root/example/input.scaff.fasta" \
+                --reads "$root/example/ont.reads.fasta" --output old --ne --thread 2 --tgstype "$reads_type"
+            )
+            (
+              cd "$scratch/refactor-$reads_type"
+              "$root/tgsgapcloser2" --scaff "$root/example/input.scaff.fasta" \
+                --reads "$root/example/ont.reads.fasta" --output new --ne --thread 2 --tgstype "$reads_type"
+            )
+            for suffix in scaff_seqs gap_fill_detail; do
+              cmp "$scratch/legacy-$reads_type/old.$suffix" "$scratch/refactor-$reads_type/new.$suffix"
+            done
+          done

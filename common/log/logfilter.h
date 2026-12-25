@@ -39,7 +39,7 @@ class logfilter
         // 
         // get a logger based on config.
         // it is user's duty to release this logger
-        void get(const std::string module,loglevel level, logger & ret);
+        void get(const std::string module, loglevel level, logger &ret, std::ostream *sink = nullptr);
     private:
 
         struct modulelogrole
@@ -56,13 +56,10 @@ class logfilter
             bool on;
             std::string filename;
         };
-        static logfilter * the_one ;
-        logfilter(){}
-        ~logfilter();
-        logfilter( const logfilter & ) ;
-        logfilter operator=( const logfilter & );
+        logfilter() = default;
+        logfilter(const logfilter &) = delete;
+        logfilter &operator=(const logfilter &) = delete;
         std::vector<specialrole> roles;
-        std::vector<ilogtheme *>themes;
 
         static std::string levelname(loglevel l)
         {

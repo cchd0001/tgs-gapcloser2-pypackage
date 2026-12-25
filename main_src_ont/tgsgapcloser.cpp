@@ -1,16 +1,17 @@
+#ifndef TGS_NO_STAGE_MAIN
 #include "common/args/argsparser.h"
+#endif
 #include "common/log/log.h"
 #include "common/log/logfilter.h"
-#include "common/files/file_writer.h"
+#include <fstream>
 #include "common/files/file_reader.h"
 #include "common/string/stringtools.h"
 #include "common/error/Error.h"
 #include "common/stl/mapHelper.h"
 #include "common/freq/freq.h"
 
-#include "biocommon/fastq/fastq.h"
-#include "biocommon/fasta/fasta.h"
-#include "biocommon/paf/PAF.h"
+#include "appcommon/LoadReads.h"
+#include "appcommon/NativeStages.h"
 #include "biocommon/seq/tool_func.h"
 
 #include "appcommon/contigPairInfo.h"
@@ -24,168 +25,73 @@
 #include <set>
 #include <algorithm>
 #include <cstdlib>
+#include <stdexcept>
 
-typedef BGIQD::FASTQ::Id_Desc_Head QHeader;
+namespace {
 
-typedef BGIQD::FASTQ::Fastq<QHeader> QONTRead;
-
-typedef BGIQD::FASTQ::FastqReader<QONTRead> QReader ;
-
-typedef BGIQD::FASTA::Id_Desc_Head AHeader;
-
-typedef BGIQD::FASTA::SOAP2ContigHead CHeader;
-
-typedef BGIQD::FASTA::Fasta<AHeader> AONTRead;
-
-typedef BGIQD::FASTA::Fasta<CHeader> ContigRead;
-
-typedef BGIQD::FASTA::FastaReader<AONTRead> AReader ;
-
-typedef BGIQD::FASTA::FastaReader<ContigRead> ContigReader ;
+using ContigRead = BGIQD::FASTA::Fasta<BGIQD::FASTA::SOAP2ContigHead>;
+using ContigReader = BGIQD::FASTA::FastaReader<ContigRead>;
 
 typedef BGIQD::SEQ::seq Seq;
-
-typedef std::vector<BGIQD::PAF::PAF_Item>  Contig2ONT;
-
-typedef std::map<std::string , Contig2ONT> Contig2ONTReads;
 
 struct AppConfig
 {
 
     std::string  contig_2_ont_paf_file ;
 
-    std::map<std::string , Seq> reads ;
+    BGIQD::ONT::ReadSequences reads;
 
     std::map<unsigned int , Seq> contigs;
 
-    std::map<unsigned int, Contig2ONTReads> aligned_data;
+    BGIQD::PAF::ContigAlignments aligned_data;
 
     BGIQD::stLFR::ScaffInfoHelper scaff_info_helper;
 
     BGIQD::LOG::logger loger;
 
     BGIQD::SOAP2::FileNames fNames;
-    void Init( const std::string & prefix )
+    std::ostream *diagnostics = &std::cerr;
+
+    void Init(const std::string &prefix, std::ostream *log)
     {
         fNames.Init(prefix);
+        diagnostics = log ? log : &std::cerr;
         BGIQD::LOG::logfilter::singleton().
-            get("TGSGapCloser",BGIQD::LOG::loglevel::INFO, loger);
+            get("TGSGapCloser",BGIQD::LOG::loglevel::INFO, loger, log);
     }
 
 
     void LoadONTReads()
     {
-        BGIQD::LOG::timer t(loger,"LoadONTReads");
-        std::string  ont_reads_file = "";
-        if(  ont_read_a.empty() )
-        {
-            ont_reads_file = ont_read_q ;
-            auto in = BGIQD::FILES::FileReaderFactory
-                ::GenerateReaderFromFileName(ont_reads_file);
-            if ( in == NULL )
-                FATAL(" failed to open the ont_read_q to read ");
-            QReader reader ;
-            QONTRead tmp ;
-            while( reader.LoadNextFastq(*in ,tmp) )
-            {
-                reads[tmp.head.Id] = tmp.seq ;
-            }
-            delete in ;
-        }
-        else
-        {
-            ont_reads_file = ont_read_a ;
-            auto in = BGIQD::FILES::FileReaderFactory
-                ::GenerateReaderFromFileName(ont_reads_file);
-            if ( in == NULL )
-                FATAL(" failed to open the ont_read_a to read ");
-            AReader reader ;
-            AONTRead tmp ;
-            while( reader.LoadNextFasta(*in ,tmp) )
-            {
-                reads[tmp.head.Id] = tmp.seq ;
-            }
-            delete in ;
-        }
+        BGIQD::LOG::timer timer(loger, "LoadONTReads");
+        BGIQD::ONT::LoadAlignedReads(ont_read_a, ont_read_q, aligned_data, reads);
     }
     void LoadContig()
     {
-        auto in = BGIQD::FILES::FileReaderFactory
-            ::GenerateReaderFromFileName(fNames.contig());
-        if ( in == NULL )
-            FATAL(" failed to open the contig file to read ");
-        ContigReader reader ;
-        ContigRead tmp ;
-        while( reader.LoadNextFasta(*in ,tmp) )
-        {
-            contigs[tmp.head.contigId] = tmp.seq ;
-        }
-        delete in ;
-    }
-
-    void LoadPAF()
-    {
-        BGIQD::LOG::timer t(loger,"LoadPAF");
-        auto in = BGIQD::FILES::FileReaderFactory
-            ::GenerateReaderFromFileName( contig_2_ont_paf_file  );
-        if ( in == NULL )
-            FATAL(" failed to open the contig_2_ont_paf_file to read ");
-
-        BGIQD::PAF::PAF_Item tmp ;
-        std::string line ;
-        std::map<std::string , std::set<unsigned int >> read_2_contig ;
-        while( ! std::getline( *in , line ).eof()  )
-        {
-            tmp.InitFromString(line);
-            if ( tmp.aligned_len < min_match ) continue ;
-            if ( tmp.IDY() < min_idy ) continue ;
-            unsigned int contig = std::stoul( tmp.query_name );
-            aligned_data[contig][tmp.target_name].push_back(tmp);
-            read_2_contig[tmp.target_name].insert(contig);
-        }
-        delete in ;
-
-        BGIQD::FREQ::Freq<int>  contig2read_num_freq ;
-        BGIQD::FREQ::Freq<int>  contig2a_read_freq;
-        BGIQD::FREQ::Freq<int>  read2contig_freq;
-
-        for( const auto & pair : read_2_contig )
-        {
-            read2contig_freq.Touch(pair.second.size());
-        }
-        for( const auto & pair1 : aligned_data )
-        {
-            contig2read_num_freq.Touch(pair1.second.size());
-            for( const auto & pair2 : pair1.second)
-            {
-                contig2a_read_freq.Touch(pair2.second.size());
-            }
-        }
-        loger<<BGIQD::LOG::lstart()<<">the read2contig freq is \n"
-            <<read2contig_freq.ToString()<<BGIQD::LOG::lend();
-
-        loger<<BGIQD::LOG::lstart()<<">the contig2read_num_freq freq is \n"
-            <<contig2read_num_freq.ToString()<<BGIQD::LOG::lend();
-
-        loger<<BGIQD::LOG::lstart()<<">the contig2a_read_freq freq is \n"
-            <<contig2a_read_freq.ToString()<<BGIQD::LOG::lend();
+        const auto path = fNames.contig();
+        std::unique_ptr<std::istream> input(BGIQD::FILES::FileReaderFactory::GenerateReaderFromFileName(path));
+        if (!input)
+            throw std::runtime_error("cannot open contigs: " + path);
+        ContigRead record;
+        while (ContigReader::LoadNextFasta(*input, record))
+            contigs[record.head.contigId] = std::move(record.seq);
+        if (input->bad() || !input->eof())
+            throw std::runtime_error("failed to read contigs: " + path);
     }
 
     void LoadScaffInfo()
     {
         BGIQD::LOG::timer t(loger,"LoadScaffInfo");
-        auto in = BGIQD::FILES::FileReaderFactory
-            ::GenerateReaderFromFileName( fNames.orignial_scaff_infos() );
-        if ( in == NULL )
-            FATAL(" failed to open the xxx.orignal_scaff_infos to read ");
-
-        scaff_info_helper.LoadAllScaff(*in) ;
-        delete in;
+        const auto path = fNames.orignial_scaff_infos();
+        std::ifstream input(path);
+        if (!input)
+            throw std::runtime_error("cannot open scaffold layout: " + path);
+        scaff_info_helper.LoadAllScaff(input);
     }
 
-    float min_idy_oc;
-    float min_af_oc ;
-    int min_contigtail_cut;
+    float min_idy_oc = 0.75f;
+    float min_af_oc = 0.2f;
+    int min_contigtail_cut = 500;
     int VerifyOverlap(
             unsigned int left  ,
             bool l_orientation ,
@@ -193,8 +99,8 @@ struct AppConfig
             bool r_orientation ,
             int overlap_len )
     {
-        const auto left_contig_fa = contigs.at(left);
-        const auto right_contig_fa = contigs.at(right);
+        const auto &left_contig_fa = contigs.at(left);
+        const auto &right_contig_fa = contigs.at(right);
         int cut_len = float(overlap_len) *1.5 ;
         //at least 500 bp .
         if ( cut_len < min_contigtail_cut ) cut_len = min_contigtail_cut;
@@ -220,14 +126,14 @@ struct AppConfig
             right_str = BGIQD::SEQ::seqCompleteReverse(right_str);
 
         int ret = BGIQD::ALIGN_MINIMAP2::CheckOverlap(left_str,
-                right_str, min_af_oc, min_idy_oc , overlap_len );
+                right_str, min_af_oc, min_idy_oc, overlap_len, *diagnostics);
         if( ret < 0 )
             return -1 ;
         else
             return left_len - ret ;
     }
 
-    int max_ignored_overlap ;
+    int max_ignored_overlap = 50;
     void ParseAllGap()
     {
         BGIQD::LOG::timer t(loger,"ParseAllGap");
@@ -281,6 +187,8 @@ struct AppConfig
                     continue;
                 }
                 BGIQD::stLFR::PairPN scaff_pn;
+                if (prev.contig_id == next.contig_id)
+                    throw std::runtime_error("repeated adjacent contig in scaffold: " + std::to_string(prev.contig_id));
                 scaff_pn.InitFromScaffInfo(prev,next);
                 int used_read = 0 ;
                 BGIQD::ONT::ONT2GapInfos chooses ;
@@ -294,12 +202,8 @@ struct AppConfig
                     int used_pair = 0 ;
                     for( const auto & m1  : prev_matched_infos )
                     {
-                        if ( m1.aligned_len < min_match ) continue ;
-                        if ( m1.IDY() < min_idy ) continue ;
                         for( const auto & m2 : next_matched_infos )
                         {
-                            if ( m2.aligned_len < min_match ) continue ;
-                            if ( m2.IDY() < min_idy ) continue ;
                             BGIQD::stLFR::PairPN ont_pn ;
                             ont_pn.InitFromPAF(m1,m2);
                             if( ont_pn.type == scaff_pn.type )
@@ -357,15 +261,15 @@ struct AppConfig
                             pass_gap_size_check = true ;
                         }
                         else {
-                            int diff = (tmp.gap_size - scaff_pn.gap_size) *100/std::abs(scaff_pn.gap_size);
-                            if ( diff < min_gap_diff || diff > max_gap_diff )
-                            {
-                                std::cerr<<"an ignored candidate: orignal gapsize = "<<scaff_pn.gap_size<<" but segement says gapsize="<<tmp.gap_size<<std::endl;
-                                pass_gap_size_check = false ;
+                            // A zero estimate has no relative difference; only the
+                            // absolute tolerance above can accept a candidate for it.
+                            if (scaff_pn.gap_size != 0) {
+                                const auto diff = (static_cast<long long>(tmp.gap_size) - scaff_pn.gap_size)
+                                    * 100 / std::abs(scaff_pn.gap_size);
+                                pass_gap_size_check = diff >= min_gap_diff && diff <= max_gap_diff;
                             }
-                            else{
-                                pass_gap_size_check = true ;
-                            }
+                            if (!pass_gap_size_check)
+                                (*diagnostics)<<"an ignored candidate: orignal gapsize = "<<scaff_pn.gap_size<<" but segement says gapsize="<<tmp.gap_size<<std::endl;
                         }
                     }
                     if( ! pass_gap_size_check )
@@ -374,7 +278,7 @@ struct AppConfig
                     if( tmp.gap_size < 0 )
                     {
                         ont_overlap = true ;
-                        std::cerr
+                        (*diagnostics)
                                <<"overlap check c1="<< prev.contig_id<<'\t'
                                <<"and Try c2="<< next.contig_id<<'\t'
                                 <<tmp.gap_size<<'\n';
@@ -534,12 +438,12 @@ struct AppConfig
                 if( pass_gap_size == 0 )
                 {
                     gap_size_failed ++ ;
-                    std::cerr<<" failed pass gap size tag !"<<'\n';
+                    (*diagnostics)<<" failed pass gap size tag !"<<'\n';
                 }
                 if( ont_overlap &&  !checked )
                 {
                     overlap_failed ++ ;
-                    std::cerr<<" contig overlap check failed tag !"<<'\n';
+                    (*diagnostics)<<" contig overlap check failed tag !"<<'\n';
                 }
             }
         }
@@ -587,31 +491,68 @@ struct AppConfig
             <<cut_err<<BGIQD::LOG::lend();
     }
 
-    void PrintScaffInfo()
+    void PrintScaffInfo(const std::string &path)
     {
         BGIQD::LOG::timer t(loger,"PrintScaffInfo");
-        auto out = BGIQD::FILES::FileWriterFactory
-            ::GenerateWriterFromFileName( fNames.updated_scaff_infos() );
-        if ( out == NULL )
-            FATAL(" failed to open the xxx.orignal_scaff_infos to read ");
-
-        scaff_info_helper.PrintAllScaff(*out);
-        delete out ;
+        std::ofstream out(path);
+        if (!out)
+            throw std::runtime_error("cannot open updated scaffold layout: " + path);
+        scaff_info_helper.PrintAllScaff(out);
+        out.close();
+        if (!out)
+            throw std::runtime_error("failed to write updated scaffold layout: " + path);
     }
 
     std::string ont_read_a  ;
     std::string ont_read_q  ;
-    int max_hang ;
-    int min_match ;
-    float min_idy ;
-    float fa;
-    float fb;
-    bool use_gapsize_check;
-    int min_gapsize_ignore;
-    int min_gap_diff;
-    int max_gap_diff;
-} config ;
+    int max_hang = 2000;
+    int min_match = 300;
+    float min_idy = 0.4f;
+    float fa = 1.0f;
+    float fb = 6.0f;
+    bool use_gapsize_check = false;
+    int min_gapsize_ignore = 100;
+    int min_gap_diff = -50;
+    int max_gap_diff = 100;
 
+    void Run(const std::string &prefix, std::ostream *log, const std::string &updated_layout = {})
+    {
+        Init(prefix, log);
+        BGIQD::LOG::timer t(loger,"TGSGapCloser");
+        if (!BGIQD::PAF::LoadContigAlignments(contig_2_ont_paf_file,
+                min_match, min_idy, aligned_data, loger))
+            throw std::runtime_error("failed to load PAF: " + contig_2_ont_paf_file);
+        LoadScaffInfo();
+        LoadContig();
+        LoadONTReads();
+        ParseAllGap();
+        PrintScaffInfo(updated_layout.empty() ? fNames.updated_scaff_infos() : updated_layout);
+    }
+};
+
+} // namespace
+
+void BGIQD::NATIVE::FillGaps(const std::string &reads, const std::string &paf,
+                            const std::string &prefix, int min_match, float min_idy,
+                            bool gap_size_check, std::ostream *log)
+{
+    FillGapsTo(reads, paf, prefix, {}, min_match, min_idy, gap_size_check, log);
+}
+
+void BGIQD::NATIVE::FillGapsTo(const std::string &reads, const std::string &paf,
+                             const std::string &assembly_prefix, const std::string &updated_layout,
+                             int min_match, float min_idy, bool gap_size_check, std::ostream *log)
+{
+    AppConfig config;
+    config.ont_read_a = reads;
+    config.contig_2_ont_paf_file = paf;
+    config.min_match = min_match;
+    config.min_idy = min_idy;
+    config.use_gapsize_check = gap_size_check;
+    config.Run(assembly_prefix, log, updated_layout);
+}
+
+#ifndef TGS_NO_STAGE_MAIN
 int main(int argc , char ** argv)
 {
     START_PARSE_ARGS
@@ -641,6 +582,7 @@ int main(int argc , char ** argv)
         DEFINE_ARG_OPTIONAL(int   ,max_gap_diff , "reject fragment if (new_gapsize-old_gapsize)*100/old_gapsize > max_gap_diff ","100");
     END_PARSE_ARGS;
 
+    AppConfig config;
     config.min_idy_oc = min_idy_oc.to_float();
     config.min_af_oc = min_af_oc.to_float();
     config.max_ignored_overlap = max_ignored_overlap.to_int();
@@ -670,22 +612,13 @@ int main(int argc , char ** argv)
 
     config.contig_2_ont_paf_file = contig2ont_paf.to_string() ;
 
-    srand (time(NULL));
-    config.Init(prefix.to_string());
-    BGIQD::LOG::timer t(config.loger,"TGSGapCloser");
-
-    config.LoadContig();
-
-    config.LoadONTReads() ;
-
-    config.LoadPAF() ;
-
-    config.LoadScaffInfo();
-
-    config.ParseAllGap();
-
-    config.PrintScaffInfo() ;
-
-    return 0 ;
+    try {
+        config.Run(prefix.to_string(), nullptr);
+    } catch (const std::exception &error) {
+        std::cerr << "tgsgapcloser: " << error.what() << '\n';
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
 }
+#endif // TGS_NO_STAGE_MAIN
 

@@ -231,36 +231,32 @@ namespace BGIQD {
                     fq.Reset();
                 }
 
-                static bool LoadNextFastq(std::istream & ist , Fastq & fq)
+                static bool LoadNextFastq(std::istream &input, Fastq &fq)
                 {
-                    std::string line ;
-                    int index = 0;
                     fq.Reset();
-                    while ( ! std::getline(ist,line).eof() )
-                    {
-                        index ++ ;
-                        if( index % 4 == 1 )
-                        {
-                            assert(IsHead(line) && "fastq format invalid!!!");
-                            fq.AddHead(line);
+                    std::string line;
+                    for (int field = 0; field < 4; ++field) {
+                        if (!std::getline(input, line)) {
+                            if (field != 0)
+                                input.setstate(std::ios::badbit); // incomplete four-line record
+                            fq.Reset();
+                            return false;
                         }
-                        else if ( index % 4 == 2 )
-                        {
-                            fq.AddSeq(line);
+                        if (!line.empty() && line.back() == '\r')
+                            line.pop_back();
+                        if ((field == 0 && !IsHead(line)) || (field == 2 && !Is_3(line))) {
+                            input.setstate(std::ios::badbit);
+                            fq.Reset();
+                            return false;
                         }
-                        else if ( index % 4 == 3 )
-                        {
-                            assert( Is_3(line) && "fastq format invalid!!!" );
-                            fq.Add3(line);
+                        switch (field) {
+                        case 0: fq.AddHead(line); break;
+                        case 1: fq.AddSeq(line); break;
+                        case 2: fq.Add3(line); break;
+                        case 3: fq.AddQuality(line); break;
                         }
-                        else 
-                        {
-                            fq.AddQuality(line);
-                        }
-                        if( index == 4 )
-                            break ;
                     }
-                    return fq.Is_Setted();
+                    return true;
                 }
             };
     }

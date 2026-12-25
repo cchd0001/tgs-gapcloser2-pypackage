@@ -2,6 +2,7 @@
 
 #include <string>
 #include <sstream>
+#include <stdexcept>
 namespace BGIQD {
 
     namespace FASTA {
@@ -60,13 +61,13 @@ namespace BGIQD {
         {
             Reset() ;
             bool turn = false ;
-            assert(line.size() > 1);
-            assert(line[0] == '>');
+            if (line.size() <= 1 || line[0] != '>')
+                throw std::runtime_error("invalid FASTA read header");
             for( int i = 1 ; i < (int)line.size() ; i++ )
             {
                 if( !turn  )
                 {
-                    if( ! std::isblank(line[i]) )
+                    if( ! std::isblank(static_cast<unsigned char>(line[i])) )
                         Id += line[i] ;
                     else 
                         turn = true ;

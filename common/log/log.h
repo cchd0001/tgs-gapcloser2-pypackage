@@ -4,6 +4,7 @@
 #include <string>
 #include <ostream>
 #include <sstream>
+#include <memory>
 #include "common/time/timetools.h"
 
 namespace BGIQD{
@@ -16,7 +17,7 @@ class ilogtheme
         virtual ~ilogtheme() {}
 };
 
-class detaillog
+class detaillog : public ilogtheme
 {
     public:
         virtual std::string logstring(const std::string & str) final ;
@@ -81,8 +82,8 @@ class logger
         // NOTICE : logge doesn't free ost1 or theme1 .
         //          it's user's duty to manager their life cycle.
         std::ostringstream buffer;
-        std::ostream * ost;
-        ilogtheme * theme;
+        std::ostream *ost = nullptr;
+        std::unique_ptr<ilogtheme> theme;
 };
 
 class timer

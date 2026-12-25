@@ -1,0 +1,14 @@
+[build-system]
+requires = []
+build-backend = "build_python_wheel"
+backend-path = ["tools"]
+
+[project]
+name = "tgsgapcloser2"
+version = "2.0.0.dev1"
+description = "Fill scaffold gaps with long reads using TGS-GapCloser2."
+requires-python = ">=3.11"
+license-files = ["LICENSE"]
+
+[project.scripts]
+tgsgapcloser2 = "tgsgapcloser2.cli:main"

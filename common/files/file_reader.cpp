@@ -1,5 +1,6 @@
 #include "file_reader.h"
 #include "gzstream.h"
+#include "common/error/Error.h"
 #include <fstream>
 #include <stdlib.h>
 namespace BGIQD{
@@ -39,10 +40,12 @@ namespace FILES {
     void FileReaderFactory::EachLine(std::istream & ist , ParseLine parse)
     {
         std::string line;
-        while( ! std::getline(ist,line).eof() )
+        while( std::getline(ist,line) )
         {
             parse(line);
         }
+        if( ist.bad() || ! ist.eof() )
+            FATAL("failed to read input line");
     }
 
 

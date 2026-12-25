@@ -94,8 +94,15 @@ int gzstreambuf::underflow() { // used for input buffer only
     memcpy( buffer + (4 - n_putback), gptr() - n_putback, n_putback);
 
     int num = gzread( file, buffer+4, bufferSize-4);
-    if (num <= 0) // ERROR or EOF
+    if (num <= 0) {
+        int error = Z_OK;
+        const char* message = gzerror(file, &error);
+        // zlib may return zero with Z_BUF_ERROR for a truncated gzip member.
+        // Throw from the buffer so istream records badbit instead of eofbit.
+        if (num < 0 || error != Z_OK)
+            throw std::ios_base::failure(message && *message ? message : "gzip read failed");
         return EOF;
+    }
 
     // reset buffer pointers
     setg( buffer + (4 - n_putback),   // beginning of putback area

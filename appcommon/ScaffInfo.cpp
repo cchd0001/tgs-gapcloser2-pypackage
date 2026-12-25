@@ -1,7 +1,8 @@
 #include "appcommon/ScaffInfo.h"
-#include "common/string/stringtools.h"
+#include "common/error/Error.h"
 
 #include <cassert>
+#include <cctype>
 #include <sstream>
 namespace BGIQD {
     namespace stLFR {
@@ -10,25 +11,33 @@ namespace BGIQD {
         const std::string ContigDetail::GAP_TYPE = "GAP_TYPE" ;
         const std::string ContigDetail::PREV_N   = "PREV_N" ;
 
+        template <typename T>
+        static bool ReadField(std::istream &ist, T &value)
+        {
+            return (ist >> value) && (ist.eof() || std::isspace(ist.peek()));
+        }
+
         void ContigDetail::InitFromString(const std::string &line)
         {
             std::istringstream ist(line);
-            char pos ;
-            ist >>contig_id
-                >>pos
-                >>gap_size
-                >>contig_len
-                >>start_pos
-                >>scaff_index
-                >>scaff_id;
-            orientation = ( pos == '+' );
-            std::string extra_item ;
-            while( ! ist.eof() )
+            std::string pos;
+            ist >> std::ws;
+            if (ist.peek() == '-' || !ReadField(ist, contig_id)
+                || !(ist >> pos) || (pos != "+" && pos != "-")
+                || !ReadField(ist, gap_size) || !ReadField(ist, contig_len)
+                || !ReadField(ist, start_pos) || !ReadField(ist, scaff_index)
+                || !ReadField(ist, scaff_id))
+                FATAL("invalid contig record in scaffold info");
+
+            orientation = (pos == "+");
+            std::string extra_item;
+            while (ist >> extra_item)
             {
-                ist>>extra_item ;
-                auto items = BGIQD::STRING::split(extra_item,"=");
-                assert(items.size() == 2 ) ;
-                extra[items[0]] = items[1] ;
+                const auto sep = extra_item.find('=');
+                if (sep == std::string::npos || sep == 0 || sep + 1 == extra_item.size()
+                    || extra_item.find('=', sep + 1) != std::string::npos)
+                    FATAL("invalid extra field for contig " << contig_id << " in scaffold info");
+                extra[extra_item.substr(0, sep)] = extra_item.substr(sep + 1);
             }
         }
 
@@ -97,23 +106,38 @@ namespace BGIQD {
 
         void ScaffInfoHelper::LoadAllScaff(  std::istream &ist )
         {
-            int id ;
-            std::string line ;
-            while( ! std::getline( ist , line).eof() )
+            int id = 0;
+            bool have_scaffold = false;
+            const std::string header = ">scaffold";
+            std::string line;
+            while (std::getline(ist, line))
             {
-                if( line[0] == '>' )
+                const auto first = line.find_first_not_of(" \t\r\f\v");
+                if (first == std::string::npos)
+                    continue;
+                if (line[first] == '>')
                 {
-                    sscanf(line.c_str(),">scaffold %d",&id);
-                    all_scaff[id].scaff_id = id ;
+                    if (line.compare(first, header.size(), header) != 0)
+                        FATAL("invalid scaffold header");
+                    std::istringstream fields(line.substr(first + header.size()));
+                    std::string extra_field;
+                    if (!ReadField(fields, id) || (fields >> extra_field))
+                        FATAL("invalid scaffold header");
+                    all_scaff[id].scaff_id = id;
+                    have_scaffold = true;
                 }
                 else
                 {
-                    ContigDetail tmp ;
+                    if (!have_scaffold)
+                        FATAL("contig record before first scaffold header");
+                    ContigDetail tmp;
                     tmp.InitFromString(line);
                     all_scaff[id].a_scaff.push_back(tmp);
                     contig_indexs[tmp.contig_id] = ContigIndex{ id ,int( all_scaff[id].a_scaff.size() -1) } ;
                 }
             }
+            if (ist.bad() || !ist.eof())
+                FATAL("failed to read scaffold info");
         }
 
         ContigDetail & ScaffInfoHelper::GetContig( unsigned int contig)

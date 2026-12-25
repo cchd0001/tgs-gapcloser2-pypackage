@@ -68,7 +68,9 @@ namespace BGIQD {
         struct ScaffSplitGapHead
         {
             int scaff_id ;
+
             int gap_index ;
+
             int prev_base_contig;
             int next_base_contig;
             int prev_contig ;
@@ -150,121 +152,54 @@ namespace BGIQD {
                     return ( ! line.empty()) && line[0] == '>' ;
                 }
 
-                static void LoadAllFasta( std::istream & ist , std::vector<Fasta> & buffer )
+                // Ignore text before the first header and blank (space/tab) lines.
+                // Skip empty headers with their sequence, and headers with no sequence.
+                // Empty input yields no records. On false, fa is reset.
+                static bool LoadNextFasta(std::istream & ist, Fasta & fa)
                 {
-                    std::string line ;
-                    Fasta fa;
                     fa.Reset();
-                    while ( ! std::getline(ist,line).eof() )
+                    std::string line;
+                    while (ist.good())
                     {
-                        if( IsHead(line) )
+                        // Leave the next header unread, even on non-seekable streams.
+                        if (fa.Is_Setted())
                         {
-                            if(fa.Is_Setted())
-                            {
-                                buffer.push_back(fa);
-                            }
-                            fa.Reset();
-                            fa.AddHead(line);
+                            const auto next = ist.peek();
+                            if (next == '>')
+                                return true;
+                            if (next == std::istream::traits_type::eof())
+                                break;
                         }
-                        else
+
+                        if (!std::getline(ist, line))
+                            break;
+                        if (!line.empty() && line.back() == '\r')
+                            line.pop_back();
+
+                        if (IsHead(line))
+                        {
+                            fa.Reset();
+                            if (line.find_first_not_of(" \t", 1) != std::string::npos)
+                                fa.AddHead(line);
+                        }
+                        else if (fa.Is_Set_head() && line.find_first_not_of(" \t") != std::string::npos)
                         {
                             fa.AddSeq(line);
                         }
                     }
-                    if(fa.Is_Setted())
-                    {
-                        buffer.push_back(fa);
-                    }
+                    // A successful final getline may set eofbit without setting failbit.
+                    if (fa.Is_Setted() && !ist.fail())
+                        return true;
                     fa.Reset();
+                    return false;
                 }
 
-		static bool LoadNextFasta(std::istream & ist , Fasta & fa)
-		{
-			static std::string pre_line("") ;
-			fa.Reset();
-			if(pre_line != "")
-			{
-				if( IsHead(pre_line) )
-				{
-					fa.AddHead(pre_line);
-				}
-				pre_line = "";
-			}
-			std::string line ;
-			if( ! fa.Is_Set_head() )
-			{
-				while( ! std::getline(ist,line).eof() )
-				{
-					if( IsHead(line) )
-					{
-						fa.AddHead(line);
-						break ;
-					}
-				}
-			}
-			if( ist.eof() || ! fa.Is_Set_head() )
-				return false ;
-
-			while( ! std::getline(ist,line).eof() )
-			{
-				if( IsHead(line) )
-				{
-					break ;
-				}
-				else
-				{
-					fa.AddSeq(line);
-				}
-			}
-			if ( ! ist.eof()  && fa.Is_Setted() )
-			{
-				pre_line = line ;
-			}
-
-			return  fa.Is_Setted();
-		}
-
-
-
-
-                //static bool LoadNextFasta(std::istream & ist , Fasta & fa)
-                //{
-                //    std::string line ;
-                //    fa.Reset();
-                //    while( ! std::getline(ist,line).eof() )
-                //    {
-                //        if( IsHead(line) )
-                //        {
-                //            fa.AddHead(line);
-                //            break ;
-                //        }
-                //    }
-                //    if( ist.eof() || ! fa.Is_Set_head() )
-                //        return false ;
-
-                //    while( ! std::getline(ist,line).eof() )
-                //    {
-                //        if( IsHead(line) )
-                //        {
-                //            break ;
-                //        }
-                //        else
-                //        {
-                //            fa.AddSeq(line);
-                //        }
-                //    }
-                //    // Put the head line back into istream
-                //    if ( ! ist.eof() )
-                //    {
-                //        ist.rdbuf()->sputbackc('\n');
-                //        for( auto  i = line.rbegin() ; i!= line.rend() ; i++ )
-                //        {
-                //            ist.rdbuf()->sputbackc(*i);
-                //        }
-                //    }
-
-                //    return  fa.Is_Setted();
-                //}
+                static void LoadAllFasta(std::istream & ist, std::vector<Fasta> & buffer)
+                {
+                    Fasta fa;
+                    while (LoadNextFasta(ist, fa))
+                        buffer.push_back(fa);
+                }
             };
     }
 }
